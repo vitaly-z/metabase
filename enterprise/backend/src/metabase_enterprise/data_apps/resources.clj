@@ -50,7 +50,13 @@
   "Create or restore the server-owned permission resources for `app` and return their IDs."
   [app]
   (perms/with-global-permissions-lock
-    (let [group      (permission-group! app)
+    ;; Re-read under the lock: a concurrent sync of the same app may have claimed
+    ;; its resources since `app` was fetched, and acting on the stale row would
+    ;; insert a second group under a name its own app already holds.
+    (let [app        (or (t2/select-one [:model/DataApp :id :name :permission_group_id :resource_collection_id]
+                                        :id (:id app))
+                         app)
+          group      (permission-group! app)
           collection (resource-collection! app)]
       (t2/update! :model/PermissionsGroup :id (:id group)
                   {:name (resource-name app)})
