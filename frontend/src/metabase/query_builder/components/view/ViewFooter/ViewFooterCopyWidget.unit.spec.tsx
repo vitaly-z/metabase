@@ -1,13 +1,14 @@
 import userEvent from "@testing-library/user-event";
 
 import { renderWithProviders, screen, waitFor } from "__support__/ui";
-import { getChartImageBlob } from "metabase/visualizations/lib/save-chart-image";
+import * as SaveChartImage from "metabase/visualizations/lib/save-chart-image";
 import { registerVisualizations } from "metabase/visualizations/register";
 import type { Card, Dataset } from "metabase-types/api";
 import { createMockDataset } from "metabase-types/api/mocks";
 
 import { ViewFooterCopyWidget } from "./ViewFooterCopyWidget";
 import {
+  ALL_HIDDEN_TABLE_CARD,
   CLASSIC_PIVOT_CARD,
   CLASSIC_PIVOT_RESULT,
   LINE_CARD,
@@ -21,11 +22,22 @@ import {
 } from "./test-utils";
 
 jest.mock("metabase/visualizations/lib/save-chart-image", () => ({
-  ...jest.requireActual("metabase/visualizations/lib/save-chart-image"),
+  ...jest.requireActual<typeof SaveChartImage>(
+    "metabase/visualizations/lib/save-chart-image",
+  ),
   getChartImageBlob: jest.fn(),
 }));
 
 registerVisualizations();
+
+const ORIGINAL_CLIPBOARD = navigator.clipboard;
+const ORIGINAL_CLIPBOARD_ITEM = window.ClipboardItem;
+
+afterEach(() => {
+  jest.mocked(SaveChartImage.getChartImageBlob).mockReset();
+  Object.assign(navigator, { clipboard: ORIGINAL_CLIPBOARD });
+  Object.assign(window, { ClipboardItem: ORIGINAL_CLIPBOARD_ITEM });
+});
 
 // jsdom has no ClipboardItem; a stub that keeps its input is enough
 class FakeClipboardItem {
@@ -58,16 +70,16 @@ const mockClipboardWriteText = () => {
 interface SetupOpts {
   card: Card;
   result: Dataset;
+  lastRunCard?: Card;
+  isRunning?: boolean;
   isShowingRawTable?: boolean;
+  pivotedExportsEnabled?: boolean;
+  whitelabeled?: boolean;
 }
 
-const setup = ({ card, result, isShowingRawTable = false }: SetupOpts) =>
+const setup = (opts: SetupOpts) =>
   renderWithProviders(<ViewFooterCopyWidget />, {
-    storeInitialState: createViewFooterState({
-      card,
-      result,
-      isShowingRawTable,
-    }),
+    storeInitialState: createViewFooterState(opts),
   });
 
 describe("ViewFooterCopyWidget", () => {
@@ -139,7 +151,7 @@ describe("ViewFooterCopyWidget", () => {
   it("copies a png of the chart for chart views", async () => {
     const write = mockClipboardWrite();
     jest
-      .mocked(getChartImageBlob)
+      .mocked(SaveChartImage.getChartImageBlob)
       .mockResolvedValue(new Blob(["png-bytes"], { type: "image/png" }));
     setup({ card: LINE_CARD, result: TABLE_RESULT });
 
@@ -150,8 +162,50 @@ describe("ViewFooterCopyWidget", () => {
     await waitFor(() => expect(write).toHaveBeenCalledTimes(1));
     const item: FakeClipboardItem = write.mock.calls[0][0][0];
     expect(await readBlob(await item.parts["image/png"])).toBe("png-bytes");
-    expect(getChartImageBlob).toHaveBeenCalledWith(
+    expect(SaveChartImage.getChartImageBlob).toHaveBeenCalledWith(
       expect.objectContaining({ includeBranding: true }),
+    );
+  });
+
+  it("suppresses the chart branding when the instance is whitelabeled", async () => {
+    const write = mockClipboardWrite();
+    jest
+      .mocked(SaveChartImage.getChartImageBlob)
+      .mockResolvedValue(new Blob(["png-bytes"], { type: "image/png" }));
+    setup({ card: LINE_CARD, result: TABLE_RESULT, whitelabeled: true });
+
+    await userEvent.click(
+      screen.getByLabelText("Copy this chart to clipboard"),
+    );
+
+    await waitFor(() => expect(write).toHaveBeenCalledTimes(1));
+    const item: FakeClipboardItem = write.mock.calls[0][0][0];
+    expect(await readBlob(await item.parts["image/png"])).toBe("png-bytes");
+    expect(SaveChartImage.getChartImageBlob).toHaveBeenCalledWith(
+      expect.objectContaining({ includeBranding: false }),
+    );
+  });
+
+  it("copies a pivot flat when pivoted exports are disabled", async () => {
+    const writeText = mockClipboardWriteText();
+    setup({
+      card: PIVOT_CARD,
+      result: PIVOT_RESULT,
+      pivotedExportsEnabled: false,
+    });
+
+    await userEvent.click(
+      screen.getByLabelText("Copy these results to clipboard"),
+    );
+
+    await waitFor(() =>
+      expect(writeText).toHaveBeenCalledWith(
+        [
+          "Category\tVendor\tCount",
+          "Doohickey\tAlpha\t10",
+          "Doohickey\tBeta\t20",
+        ].join("\n"),
+      ),
     );
   });
 
@@ -174,27 +228,88 @@ describe("ViewFooterCopyWidget", () => {
     },
   );
 
-  it("refuses to copy a pivot the renderer rejected as truncated", async () => {
+  it("disables copy for a pivot the renderer rejected as truncated", async () => {
     const writeText = mockClipboardWriteText();
     const truncated = createMockDataset({
       data: { ...PIVOT_RESULT.data, pivot_rows_truncated: 1000 },
     });
 
-    const { store } = setup({ card: PIVOT_CARD, result: truncated });
+    setup({ card: PIVOT_CARD, result: truncated });
 
-    await userEvent.click(
-      screen.getByLabelText("Copy these results to clipboard"),
-    );
-
-    await waitFor(() => {
-      expect(store.getState().undo).toContainEqual(
-        expect.objectContaining({
-          message: "Couldn't copy to the clipboard.",
-        }),
-      );
-    });
+    const button = screen.getByLabelText("Copy these results to clipboard");
+    expect(button).toHaveAttribute("data-disabled", "true");
+    await userEvent.hover(button);
+    expect(
+      await screen.findByText(
+        "This pivot table is truncated and can't be copied",
+      ),
+    ).toBeInTheDocument();
+    await userEvent.click(button);
     expect(writeText).not.toHaveBeenCalled();
   });
+
+  it("disables copy for a table with every column hidden", async () => {
+    const writeText = mockClipboardWriteText();
+
+    setup({ card: ALL_HIDDEN_TABLE_CARD, result: TABLE_RESULT });
+
+    const button = screen.getByLabelText("Copy these results to clipboard");
+    expect(button).toHaveAttribute("data-disabled", "true");
+    await userEvent.hover(button);
+    expect(
+      await screen.findByText(
+        "All columns are hidden, so there's nothing to copy",
+      ),
+    ).toBeInTheDocument();
+    await userEvent.click(button);
+    expect(writeText).not.toHaveBeenCalled();
+  });
+
+  it("disables copy while a rerun is pending", async () => {
+    const writeText = mockClipboardWriteText();
+
+    setup({ card: TABLE_CARD, result: TABLE_RESULT, isRunning: true });
+
+    const button = screen.getByLabelText("Copy these results to clipboard");
+    expect(button).toHaveAttribute("data-disabled", "true");
+    await userEvent.hover(button);
+    expect(
+      await screen.findByText("Results are still loading"),
+    ).toBeInTheDocument();
+    await userEvent.click(button);
+    expect(writeText).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [
+      "a pivot result behind a table view",
+      TABLE_CARD,
+      PIVOT_CARD,
+      PIVOT_RESULT,
+    ],
+    [
+      "a table result behind a pivot view",
+      PIVOT_CARD,
+      TABLE_CARD,
+      TABLE_RESULT,
+    ],
+  ])(
+    "disables copy when a cancelled rerun leaves %s",
+    async (_desc, card, lastRunCard, result) => {
+      const writeText = mockClipboardWriteText();
+
+      setup({ card, result, lastRunCard });
+
+      const button = screen.getByLabelText("Copy these results to clipboard");
+      expect(button).toHaveAttribute("data-disabled", "true");
+      await userEvent.hover(button);
+      expect(
+        await screen.findByText("Rerun the query to copy its results"),
+      ).toBeInTheDocument();
+      await userEvent.click(button);
+      expect(writeText).not.toHaveBeenCalled();
+    },
+  );
 
   it("says the raw view of a truncated pivot copied only the first rows", async () => {
     const writeText = mockClipboardWriteText();
@@ -224,7 +339,7 @@ describe("ViewFooterCopyWidget", () => {
     await waitFor(() => {
       expect(store.getState().undo).toContainEqual(
         expect.objectContaining({
-          message: "Copied the first 2 rows to the clipboard",
+          message: "First 2 rows copied to clipboard",
         }),
       );
     });
@@ -276,7 +391,7 @@ describe("ViewFooterCopyWidget", () => {
     await waitFor(() => {
       expect(store.getState().undo).toContainEqual(
         expect.objectContaining({
-          message: "Couldn't copy to the clipboard.",
+          message: "Couldn't copy to clipboard",
         }),
       );
     });
@@ -297,7 +412,7 @@ describe("ViewFooterCopyWidget", () => {
     await waitFor(() => {
       expect(store.getState().undo).toContainEqual(
         expect.objectContaining({
-          message: "Copied the first 1 row to the clipboard",
+          message: "First 1 row copied to clipboard",
         }),
       );
     });
@@ -318,8 +433,7 @@ describe("ViewFooterCopyWidget", () => {
     await waitFor(() => {
       expect(store.getState().undo).toContainEqual(
         expect.objectContaining({
-          message:
-            "Copied a pivot table of the first 2000 rows to the clipboard",
+          message: "First 2,000 rows of the pivot table copied to clipboard",
         }),
       );
     });

@@ -434,6 +434,7 @@ describe("Visualizations > Visualizations > PivotTable > utils", () => {
 
     it("keeps a single header row when there are no column breakouts", () => {
       expect(getTopHeaderRowsCount([], [0])).toBe(1);
+      expect(getTopHeaderRowsCount([], [0, 1])).toBe(1);
     });
   });
 

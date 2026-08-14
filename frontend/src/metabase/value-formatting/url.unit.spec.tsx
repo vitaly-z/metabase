@@ -8,7 +8,7 @@ describe("formatUrl", () => {
     expect(formatUrl("http://metabase.com/")).toEqual("http://metabase.com/");
   });
 
-  it("should return the link_text for plain text output, matching the rendered label", () => {
+  it("should return the link_text for plain text output", () => {
     const formatted = formatUrl("http://not.metabase.com", {
       link_text: "metabase link",
       link_url: "http://metabase.com",

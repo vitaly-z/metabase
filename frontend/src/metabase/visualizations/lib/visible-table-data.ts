@@ -9,7 +9,6 @@ export type VisibleTableData = Pick<
   "cols" | "rows" | "results_timezone" | "rows_truncated" | "sourceRows"
 >;
 
-// The classic pivot layout when "table.pivot" is on, otherwise "table.columns"
 export function getVisibleTableData({
   series,
   settings,
@@ -31,7 +30,10 @@ export function getVisibleTableData({
     const normalIndex = data.cols.findIndex(
       (_col, index) => index !== pivotIndex && index !== cellIndex,
     );
-    return DataGrid.pivot(data, normalIndex, pivotIndex, cellIndex, settings);
+    return {
+      ...DataGrid.pivot(data, normalIndex, pivotIndex, cellIndex, settings),
+      results_timezone: data.results_timezone,
+    };
   }
 
   const { cols, rows, results_timezone, rows_truncated } = data;

@@ -17,6 +17,7 @@ import {
 } from "metabase/visualizations/lib/table";
 import { getVisibleTableData } from "metabase/visualizations/lib/visible-table-data";
 import type { ComputedVisualizationSettings } from "metabase/visualizations/types";
+import { getTitleForColumn as getPivotTitleForColumn } from "metabase/visualizations/visualizations/PivotTable/settings";
 import type { HeaderItem } from "metabase/visualizations/visualizations/PivotTable/types";
 import {
   getTopHeaderRowIndex,
@@ -34,6 +35,12 @@ interface ResultsClipboardParams {
   card: Card;
   data: DatasetData;
   pivoted?: boolean;
+  // Whether this result came from a pivot query, independent of whether it's
+  // currently displayed pivoted (the raw-table toggle keeps this data shape)
+  isPivotResult?: boolean;
+  // Object Detail's own table never hides details-only fields, so a non-grid
+  // display forced into this flat path shouldn't either
+  isShowingDetailsOnlyColumns?: boolean;
   translate: ContentTranslationFunction;
 }
 
@@ -48,9 +55,10 @@ export function getResultsClipboardContent({
   card,
   data,
   pivoted = false,
+  isPivotResult = pivoted,
+  isShowingDetailsOnlyColumns = false,
   translate,
 }: ResultsClipboardParams): ResultsClipboardContent {
-  // The rendered table works on remapping-extracted data, so the copy must too
   const series: RawSeries = [{ card, data: extractRemappedColumns(data) }];
   const settings = getComputedSettingsForSeries(series);
 
@@ -68,9 +76,18 @@ export function getResultsClipboardContent({
 
   const [{ data: remappedData }] = series;
   const flatSeries: RawSeries = [
-    { card, data: flattenPivotGroupedData(remappedData) },
+    {
+      card,
+      data: isPivotResult
+        ? flattenPivotGroupedData(remappedData)
+        : remappedData,
+    },
   ];
-  const visibleData = getVisibleTableData({ series: flatSeries, settings });
+  const visibleData = getVisibleTableData({
+    series: flatSeries,
+    settings,
+    isShowingDetailsOnlyColumns,
+  });
   const { cols, rows } = visibleData;
 
   // The renderer shows the all-columns-hidden message instead of a grid here
@@ -172,10 +189,25 @@ function cellTextNeedsClicked(columnSettings?: ColumnSettings): boolean {
   return hasClickBehaviorLinkText || hasLegacyLink;
 }
 
+// Spreadsheets evaluate pasted cells that start like formulas; the leading
+// quote is their own text-literal marker. Formatted numbers ("-5", "-$1,234.5")
+// paste as numbers, never as formulas, so they keep pasting unquoted.
+const FORMULA_TRIGGER_PATTERN = /^[=+\-@\t\r]/;
+const NUMERIC_LITERAL_PATTERN = /^[+-]?[\p{Sc}\d.,\s]*\d\s*%?$/u;
+
+function escapeSpreadsheetFormula(text: string): string {
+  const isFormulaLike =
+    FORMULA_TRIGGER_PATTERN.test(text) && !NUMERIC_LITERAL_PATTERN.test(text);
+  return isFormulaLike ? `'${text}` : text;
+}
+
 function serializeLines(lines: string[][]) {
+  const escapedLines = lines.map((cells) =>
+    cells.map(escapeSpreadsheetFormula),
+  );
   return {
-    text: serializeTsv(lines),
-    html: serializeHtmlTable(lines),
+    text: serializeTsv(escapedLines),
+    html: serializeHtmlTable(escapedLines),
   };
 }
 
@@ -197,7 +229,7 @@ function escapeHtmlCell(text: string): string {
     .replaceAll("\n", "<br>");
 }
 
-// Translated where the renderer translates: top headers and dimension titles
+// Only top headers and dimension titles are content-translated, as in the rendered grid
 function getPivotGrid(
   series: RawSeries,
   settings: ComputedVisualizationSettings,
@@ -232,18 +264,18 @@ function getPivotGrid(
   );
   for (const item of topHeaderItems) {
     const lineIndex = getTopHeaderRowIndex(item, topRowCount);
-    headerLines[lineIndex][leftColumnCount + item.offset] = String(
-      translate(getItemText(item)),
-    );
+    if (headerLines[lineIndex]) {
+      headerLines[lineIndex][leftColumnCount + item.offset] = String(
+        translate(getItemText(item)),
+      );
+    }
   }
+  // The renderer titles these dimension cells with the pivot-local helper, which
+  // never appends the currency unit the generic one does
   rowIndexes.forEach((columnIndex, position) => {
     headerLines[topRowCount - 1][position] = String(
       translate(
-        getTitleForColumn(
-          columnsWithoutPivotGroup[columnIndex],
-          series,
-          settings,
-        ),
+        getPivotTitleForColumn(columnsWithoutPivotGroup[columnIndex], settings),
       ),
     );
   });
@@ -268,7 +300,7 @@ function getPivotGrid(
 }
 
 // Pivot results interleave subtotal rows and carry the grouping column
-function flattenPivotGroupedData(data: DatasetData): DatasetData {
+export function flattenPivotGroupedData(data: DatasetData): DatasetData {
   const groupIndex = data.cols.findIndex(DataGrid.isPivotGroupColumn);
   if (groupIndex < 0) {
     return data;

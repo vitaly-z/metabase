@@ -11,6 +11,7 @@ import {
   createMockColumn,
   createMockDataset,
   createMockStructuredDatasetQuery,
+  createMockTokenFeatures,
 } from "metabase-types/api/mocks";
 import { ORDERS_ID, SAMPLE_DB_ID } from "metabase-types/api/mocks/presets";
 
@@ -132,6 +133,17 @@ export const CLASSIC_PIVOT_RESULT = createMockDataset({
   },
 });
 
+export const ALL_HIDDEN_TABLE_CARD = createMockCard({
+  display: "table",
+  dataset_query: testDatasetQuery(),
+  visualization_settings: {
+    "table.columns": [
+      { name: "NAME", enabled: false },
+      { name: "TOTAL", enabled: false },
+    ],
+  },
+});
+
 export const LINE_CARD = createMockCard({
   display: "line",
   dataset_query: testDatasetQuery(),
@@ -150,19 +162,33 @@ export const OBJECT_CARD = createMockCard({
 export const createViewFooterState = ({
   card,
   result,
+  lastRunCard = card,
+  isRunning = false,
   isShowingRawTable = false,
+  pivotedExportsEnabled = true,
+  whitelabeled = false,
 }: {
   card: Card;
   result: Dataset;
+  lastRunCard?: Card;
+  isRunning?: boolean;
   isShowingRawTable?: boolean;
+  pivotedExportsEnabled?: boolean;
+  whitelabeled?: boolean;
 }) =>
   createMockState({
     entities: createMockEntitiesState({ questions: [card] }),
-    settings: mockSettings({ "enable-pivoted-exports": true }),
+    settings: mockSettings({
+      "enable-pivoted-exports": pivotedExportsEnabled,
+      "token-features": createMockTokenFeatures({ whitelabel: whitelabeled }),
+    }),
     qb: createMockQueryBuilderState({
       card,
-      lastRunCard: card,
+      lastRunCard,
       queryResults: [result],
-      uiControls: createMockQueryBuilderUIControlsState({ isShowingRawTable }),
+      uiControls: createMockQueryBuilderUIControlsState({
+        isRunning,
+        isShowingRawTable,
+      }),
     }),
   });

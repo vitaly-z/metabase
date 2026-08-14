@@ -30,4 +30,32 @@ describe("getVisibleTableData", () => {
     expect(cols).toEqual([]);
     expect(rows).toEqual([[]]);
   });
+
+  it("keeps the results timezone when pivoting", () => {
+    const series: RawSeries = [
+      {
+        card: createMockCard({ display: "table" }),
+        data: createMockDatasetData({
+          cols: [
+            createMockColumn({ name: "CATEGORY", display_name: "Category" }),
+            createMockColumn({ name: "VENDOR", display_name: "Vendor" }),
+            createMockColumn({ name: "COUNT", display_name: "Count" }),
+          ],
+          rows: [["Doohickey", "Alpha", 10]],
+          results_timezone: "Europe/Bucharest",
+        }),
+      },
+    ];
+
+    const { results_timezone } = getVisibleTableData({
+      series,
+      settings: {
+        "table.pivot": true,
+        "table.pivot_column": "VENDOR",
+        "table.cell_column": "COUNT",
+      },
+    });
+
+    expect(results_timezone).toBe("Europe/Bucharest");
+  });
 });

@@ -1,4 +1,5 @@
 import type { ContentTranslationFunction } from "metabase/content-translation/types";
+import type * as VisualizationsTable from "metabase/visualizations/lib/table";
 import { getTableClickedObjectRowData } from "metabase/visualizations/lib/table";
 import { registerVisualizations } from "metabase/visualizations/register";
 import type {
@@ -15,7 +16,9 @@ import {
 import { getResultsClipboardContent } from "./results-clipboard";
 
 jest.mock("metabase/visualizations/lib/table", () => {
-  const actual = jest.requireActual("metabase/visualizations/lib/table");
+  const actual = jest.requireActual<typeof VisualizationsTable>(
+    "metabase/visualizations/lib/table",
+  );
   return {
     ...actual,
     getTableClickedObjectRowData: jest.fn(actual.getTableClickedObjectRowData),
@@ -87,6 +90,8 @@ interface CopyOpts {
   card?: Card;
   data?: DatasetData;
   pivoted?: boolean;
+  isPivotResult?: boolean;
+  isShowingDetailsOnlyColumns?: boolean;
   translate?: ContentTranslationFunction;
 }
 
@@ -94,19 +99,24 @@ const copy = ({
   card = tableCard(),
   data = TEST_DATA,
   pivoted = false,
+  isPivotResult = pivoted,
+  isShowingDetailsOnlyColumns = false,
   translate = identity,
 }: CopyOpts = {}) =>
   getResultsClipboardContent({
     card,
     data,
     pivoted,
+    isPivotResult,
+    isShowingDetailsOnlyColumns,
     translate,
   });
 
 describe("getResultsClipboardContent", () => {
   it("serializes headers and rows as TSV plus an html grid flavor", () => {
-    const { text, html, rowCount } = copy();
+    const { text, html, rowCount, isPivotGrid } = copy();
 
+    expect(isPivotGrid).toBe(false);
     expect(text).toBe("Name\tTotal\nWidget\t1,234.5\nGadget\t3");
     expect(html).toBe(
       "<table><tbody>" +
@@ -116,6 +126,24 @@ describe("getResultsClipboardContent", () => {
         "</tbody></table>",
     );
     expect(rowCount).toBe(2);
+  });
+
+  it("quotes formula-like cells into literals in both flavors, leaving numbers alone", () => {
+    const data = createMockDatasetData({
+      cols: [NAME, TOTAL],
+      rows: [
+        ["=1+2", -1234.5],
+        ["@cmd", -3],
+        ["-2+3", 5],
+      ],
+    });
+
+    const { text, html } = copy({ data });
+
+    expect(text).toBe(
+      ["Name\tTotal", "'=1+2\t-1,234.5", "'@cmd\t-3", "'-2+3\t5"].join("\n"),
+    );
+    expect(html).toContain("<td>'=1+2</td><td>-1,234.5</td>");
   });
 
   it("escapes html in the html flavor", () => {
@@ -197,13 +225,53 @@ describe("getResultsClipboardContent", () => {
     expect(() => copy({ card })).toThrow("All columns are hidden");
   });
 
+  it("keeps a real column literally named pivot-grouping on an ordinary table", () => {
+    const data = createMockDatasetData({
+      cols: [NAME, PIVOT_GROUPING],
+      rows: [
+        ["a", 1],
+        ["b", 0],
+        ["c", "text"],
+      ],
+    });
+
+    expect(copy({ data }).text).toBe(
+      ["Name\tpivot-grouping", "a\t1", "b\t0", "c\ttext"].join("\n"),
+    );
+  });
+
+  it("keeps details-only fields when isShowingDetailsOnlyColumns matches the display", () => {
+    const detailsOnlyCol = createMockColumn({
+      name: "RAW_JSON",
+      display_name: "Raw json",
+      base_type: "type/Text",
+      visibility_type: "details-only",
+    });
+    const data = createMockDatasetData({
+      cols: [NAME, detailsOnlyCol],
+      rows: [["Widget", "{}"]],
+    });
+
+    expect(copy({ data, isShowingDetailsOnlyColumns: true }).text).toBe(
+      "Name\tRaw json\nWidget\t{}",
+    );
+    expect(() =>
+      copy({
+        data: createMockDatasetData({ cols: [detailsOnlyCol], rows: [["{}"]] }),
+        isShowingDetailsOnlyColumns: false,
+      }),
+    ).toThrow("All columns are hidden");
+  });
+
   it("serializes JSON cells as single-line JSON", () => {
     const data = createMockDatasetData({
       cols: [NAME, TOTAL],
       rows: [[{ tags: ["a", "b"] }, 1]],
     });
 
-    expect(copy({ data }).text).toBe('Name\tTotal\n{"tags":["a","b"]}\t1');
+    expect(copy({ data }).text).toBe(
+      'Name\tTotal\n"{""tags"":[""a"",""b""]}"\t1',
+    );
   });
 
   it("preserves newlines like csv exports, quoting the text flavor", () => {
@@ -231,8 +299,9 @@ describe("getResultsClipboardContent", () => {
       ],
     });
 
-    const { text, rowCount } = copy({ card, data });
+    const { text, rowCount, isPivotGrid } = copy({ card, data });
 
+    expect(isPivotGrid).toBe(true);
     expect(text).toBe(
       ["Category\tAlpha\tBeta", "Doohickey\t10\t20", "Gizmo\t30\t"].join("\n"),
     );
@@ -402,14 +471,52 @@ describe("getResultsClipboardContent", () => {
       copy({ card: PIVOT_CARD, data: PIVOT_DATA, pivoted: true, ...opts });
 
     it("serializes the rendered grid when copying pivoted", () => {
-      const { text, rowCount } = copyPivot();
+      const { text, rowCount, isPivotGrid } = copyPivot();
 
+      expect(isPivotGrid).toBe(true);
       expect(text).toBe(
         ["Category\tAlpha\tBeta", "Doohickey\t10\t20", "Gizmo\t30\t"].join(
           "\n",
         ),
       );
       expect(rowCount).toBe(2);
+    });
+
+    it("titles row dimensions like the renderer, without the currency header unit", () => {
+      const price = createMockColumn({
+        name: "PRICE",
+        display_name: "Price",
+        base_type: "type/Float",
+        semantic_type: "type/Currency",
+        source: "breakout",
+      });
+      const card = createMockCard({
+        display: "pivot",
+        visualization_settings: {
+          "pivot_table.column_split": {
+            rows: ["PRICE"],
+            columns: ["VENDOR"],
+            values: ["COUNT"],
+          },
+          "pivot.show_row_totals": false,
+          "pivot.show_column_totals": false,
+          column_settings: {
+            '["name","PRICE"]': {
+              number_style: "currency",
+              currency: "USD",
+              currency_in_header: true,
+            },
+          },
+        },
+      });
+      const data = createMockDatasetData({
+        cols: [price, VENDOR, COUNT, PIVOT_GROUPING],
+        rows: [[10, "Alpha", 1, 0]],
+      });
+
+      const { text } = copy({ card, data, pivoted: true });
+
+      expect(text.split("\n")[0]).toBe("Price\tAlpha");
     });
 
     it("throws when the grid cannot be laid out instead of copying nothing", () => {
@@ -445,6 +552,7 @@ describe("getResultsClipboardContent", () => {
       const { text, rowCount } = copyPivot({
         card: RAW_VIEW_CARD,
         pivoted: false,
+        isPivotResult: true,
       });
 
       expect(text).toBe(
@@ -468,7 +576,12 @@ describe("getResultsClipboardContent", () => {
       });
 
       expect(
-        copyPivot({ card: RAW_VIEW_CARD, data, pivoted: false }).text,
+        copyPivot({
+          card: RAW_VIEW_CARD,
+          data,
+          pivoted: false,
+          isPivotResult: true,
+        }).text,
       ).toBe(["Category\tVendor\tCount", "Doohickey\tAlpha\t10"].join("\n"));
     });
 
