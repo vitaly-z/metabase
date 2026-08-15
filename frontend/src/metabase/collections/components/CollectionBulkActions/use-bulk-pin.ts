@@ -1,5 +1,6 @@
 import { useCallback, useMemo } from "react";
 
+import { setCollectionItemPinnedAndTrack } from "metabase/common/collections/analytics";
 import { isItemPinned } from "metabase/common/collections/utils";
 import { canPinItem, isPinnable, useSetPinned } from "metabase/common/hooks";
 import type { Collection, CollectionItem } from "metabase-types/api";
@@ -29,7 +30,14 @@ export const useBulkPin = (
   const pinSelected = useCallback(
     () =>
       Promise.all(
-        unpinnedItems.filter(isPinnable).map((item) => setPinned(item, true)),
+        unpinnedItems.filter(isPinnable).map((item) =>
+          setCollectionItemPinnedAndTrack({
+            item,
+            pinned: true,
+            triggeredFrom: "bulk_action_bar",
+            setPinned: () => setPinned(item, true),
+          }),
+        ),
       ),
     [unpinnedItems, setPinned],
   );
@@ -37,7 +45,14 @@ export const useBulkPin = (
   const unpinSelected = useCallback(
     () =>
       Promise.all(
-        pinnedItems.filter(isPinnable).map((item) => setPinned(item, false)),
+        pinnedItems.filter(isPinnable).map((item) =>
+          setCollectionItemPinnedAndTrack({
+            item,
+            pinned: false,
+            triggeredFrom: "bulk_action_bar",
+            setPinned: () => setPinned(item, false),
+          }),
+        ),
       ),
     [pinnedItems, setPinned],
   );
